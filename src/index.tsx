@@ -19,6 +19,8 @@ import {
 import { SITE, DOCTORS, TREATMENTS, AREAS, REGION_DB, TERMS, PRICING, PRICING_NOTICE, EQUIPMENT } from './data/site'
 import { TERM_ARTICLES, TERM_REFERENCES } from './data/encyclopedia-content'
 import { homePage } from './pages/home'
+import { loadHomePopups } from './popup'
+import { registerPopupAdmin } from './popup-admin'
 import { missionPage } from './pages/mission'
 import { doctorsListPage, doctorDetailPage } from './pages/doctors'
 import { treatmentsListPage, treatmentDetailPage } from './pages/treatments'
@@ -37,7 +39,7 @@ import { gameHubPage, gamePlayPage } from './pages/game'
 import { recruitPage, RECRUIT_FIELDS, RECRUIT_MODIFIED } from './pages/recruit'
 import {
   adminLoginPage, adminDashPage, adminUsersPage, adminReservationsPage,
-  adminCasesPage, adminPostsPage, adminNoticesPage, adminFeesPage, adminStatsPage, adminRecruitPage,
+  adminCasesPage, adminPostsPage, adminNoticesPage, adminFeesPage, adminStatsPage, adminRecruitPage, adminPopupsPage,
 } from './pages/admin'
 import { AdminStats, fetchSiteStats } from './pages/stats'
 
@@ -116,7 +118,9 @@ app.use('*', async (c, next) => {
     c.header('Cache-Control', 'public, max-age=0, must-revalidate')
   }
   const publicUpload = p.startsWith('/api/uploads/') && c.res.status === 200 && ['GET', 'HEAD'].includes(c.req.method)
-  if (publicUpload) c.header('Cache-Control', 'public, max-age=3600')
+  // 팝업 이미지는 키가 매번 새 이름이라 브라우저 1년. 앞단 CDN 은 하루만 들고 있다가 다시 물어
+  // 관리자에서 지운 이미지가 CDN 에 오래 남지 않게 한다(지운 뒤에는 404 → no-store).
+  if (publicUpload) c.header('Cache-Control', p.startsWith('/api/uploads/popups/') ? 'public, max-age=31536000, s-maxage=86400, immutable' : 'public, max-age=3600')
   if (p.startsWith('/admin') || p.startsWith('/auth/') || (p.startsWith('/api/') && !publicUpload) || p.startsWith('/cases/') || (p === '/encyclopedia' && c.req.query('q')?.trim()) || c.res.status >= 400) {
     c.header('X-Robots-Tag', 'noindex, nofollow, noarchive')
   }
@@ -207,7 +211,13 @@ async function bumpViews(c: any, table: 'cases' | 'posts' | 'notices', id: numbe
 // 공개 페이지
 // ═══════════════════════════════════════════════
 app.get('/handover', (c) => handoverPage(c)) // 납품 안내서 (noindex, 분석 제외)
-app.get('/', (c) => c.html(homePage()))
+// 홈 팝업은 D1 표 popups 에서 읽는다(메모리·지역 캐시 경유, 실패 시 비상용 코드 목록) — src/popup.ts
+app.get('/', async (c) => {
+  let waitUntil: ((p: Promise<unknown>) => void) | undefined
+  try { const ctx = c.executionCtx; waitUntil = (p) => ctx.waitUntil(p) } catch { /* 테스트 등 실행 문맥 없음 */ }
+  const popups = await loadHomePopups(c.env?.DB, { origin: new URL(c.req.url).origin, waitUntil })
+  return c.html(homePage(popups))
+})
 app.get('/mission', (c) => c.html(missionPage()))
 
 // 의료진
@@ -685,6 +695,11 @@ app.get('/admin/notices', async (c) => {
   const r = await c.env.DB.prepare('SELECT id, title, pinned, views, created_at FROM notices ORDER BY pinned DESC, created_at DESC').all()
   return c.html(adminNoticesPage(r.results || []))
 })
+// 홈 팝업 관리 (2026-12-02) — 원장이 직접 등록·수정·삭제, API 는 src/popup-admin.ts
+app.get('/admin/popups', async (c) => {
+  const r = await c.env.DB.prepare('SELECT * FROM popups ORDER BY sort_order ASC, id ASC').all()
+  return c.html(adminPopupsPage(r.results || []))
+})
 app.get('/admin/fees', async (c) => {
   const groups = await loadFeeGroupsForAdmin(c.env.DB)
   return c.html(adminFeesPage(groups))
@@ -698,6 +713,7 @@ app.get('/admin/stats', async (c) => {
 
 // 관리자 인증 가드 다음에 CRUD를 등록합니다.
 registerAdminAPI(app)
+registerPopupAdmin(app)
 
 // 비급여 진료비 저장 — 전체 교체(delete-all + insert) 단일 배치
 app.post('/api/admin/fees', async (c) => {

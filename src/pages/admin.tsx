@@ -3,6 +3,7 @@ import { DOCTORS } from '../data/site'
 import { safeJson } from '../security'
 import { siteStyles } from '../styles.generated'
 import { CASE_CATEGORIES } from './cases'
+import { kstToday, POPUP_KEY_RE } from '../popup'
 
 function adminShell(active: string, title: string, body: any) {
   return html`<!DOCTYPE html>
@@ -22,6 +23,7 @@ function adminShell(active: string, title: string, body: any) {
     <a href="/admin/cases" class="${active === 'cases' ? 'active' : ''}"><i class="fas fa-images" style="width:20px"></i> 비포&애프터</a>
     <a href="/admin/posts" class="${active === 'posts' ? 'active' : ''}"><i class="fas fa-pen-nib" style="width:20px"></i> 원장 칼럼</a>
     <a href="/admin/notices" class="${active === 'notices' ? 'active' : ''}"><i class="fas fa-bullhorn" style="width:20px"></i> 공지사항</a>
+    <a href="/admin/popups" class="${active === 'popups' ? 'active' : ''}"><i class="fas fa-eye" style="width:20px"></i> 팝업 관리</a>
     <a href="/admin/fees" class="${active === 'fees' ? 'active' : ''}"><i class="fas fa-won-sign" style="width:20px"></i> 비급여 수가</a>
     <a href="/admin/users" class="${active === 'users' ? 'active' : ''}"><i class="fas fa-users" style="width:20px"></i> 회원 관리</a>
     <a href="/admin/reservations" class="${active === 'resv' ? 'active' : ''}"><i class="fas fa-calendar-check" style="width:20px"></i> 예약 관리</a>
@@ -644,3 +646,254 @@ ${items.map((r) => {
 </details>`
 })}`)
 }
+
+// ─────────────────────────────────────────────
+// 홈 팝업 관리 (2026-12-02) — 원장이 휴대폰에서도 직접 쓰는 화면. 큰 버튼·쉬운 말·짧은 안내.
+// API: src/popup-admin.ts / 홈 표시: src/popup.ts
+// ─────────────────────────────────────────────
+const POPUP_ADMIN_CSS = `
+.pa-lead{font-size:15px;line-height:1.75;color:var(--ink-soft);margin:-10px 0 20px}
+.pa-now{display:inline-block;margin-top:6px;padding:6px 12px;background:var(--sky-mist);border:1px solid var(--sky);font-weight:700;color:var(--ink)}
+.pa-form .form-group{margin-bottom:18px}
+.pa-form .pa-l{display:block;font-size:15.5px;font-weight:800;color:var(--ink);margin-bottom:4px}
+.pa-help{font-size:13.5px;line-height:1.6;color:var(--ink-mute);margin:0 0 8px}
+.pa-form .form-control{font-size:16px;min-height:48px}
+.pa-form textarea.form-control{min-height:120px;line-height:1.6}
+.pa-dates{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.pa-quick{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.pa-quick button{min-height:40px;padding:0 14px;border:1px solid var(--line);background:#fff;font:inherit;font-size:14px;cursor:pointer}
+.pa-file{display:block;width:100%;min-height:56px;padding:14px;border:2px dashed var(--sky-deep);background:var(--sky-mist);font-size:16px}
+.pa-preview{display:flex;gap:12px;align-items:flex-start;margin-top:10px}
+.pa-preview img{width:110px;height:auto;max-height:180px;object-fit:contain;border:1px solid var(--line);background:#fff}
+.pa-preview p{font-size:14px;color:var(--ink-soft);margin:0}
+.pa-check{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700;min-height:48px;cursor:pointer}
+.pa-check input{width:24px;height:24px;accent-color:var(--ink)}
+.pa-radio{display:flex;flex-wrap:wrap;gap:16px}
+.pa-radio label{display:flex;align-items:center;gap:8px;font-size:16px;min-height:44px;cursor:pointer}
+.pa-radio input{width:22px;height:22px;accent-color:var(--ink)}
+.pa-big{display:block;width:100%;min-height:54px;font-size:17px!important;padding:0 20px!important}
+.pa-status{min-height:1.5em;margin:10px 0 0;font-weight:700;color:var(--sky-deep)}
+.pa-status[data-error="true"]{color:#912b22}
+.pa-list{list-style:none;margin:0;padding:0;display:grid;gap:16px}
+.pa-item{background:#fff;border:1px solid var(--line);padding:16px;display:grid;grid-template-columns:120px minmax(0,1fr);gap:16px;box-shadow:4px 4px 0 rgba(172,215,229,.2)}
+.pa-item.is-off{background:#f6f8f9}
+.pa-item.is-off .pa-thumb img{opacity:.55}
+.pa-thumb a{display:block}
+.pa-thumb img{width:120px;height:auto;max-height:200px;object-fit:contain;border:1px solid var(--line);background:var(--sky-mist)}
+.pa-meta{min-width:0}
+.pa-badge{display:inline-block;padding:4px 10px;font-size:13.5px;font-weight:800;border:1px solid}
+.pa-badge.live{background:#e8f6ee;color:#1d6b3c;border-color:#9fd3b2}
+.pa-badge.soon{background:var(--sky-mist);color:var(--sky-deep);border-color:var(--sky)}
+.pa-badge.done,.pa-badge.off{background:#f1f3f4;color:#55606a;border-color:#d5dbe0}
+.pa-period{font-size:16px;font-weight:800;color:var(--ink);margin:8px 0 4px}
+.pa-alt{font-size:13.5px;color:var(--ink-mute);line-height:1.55;margin:0 0 6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pa-link{font-size:13.5px;color:var(--ink-soft);margin:0 0 6px;overflow-wrap:anywhere}
+.pa-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.pa-actions .admin-btn{min-height:44px;font-size:14.5px;padding:0 14px}
+.pa-edit{grid-column:1/-1;border-top:1px solid var(--line);padding-top:4px}
+.pa-edit>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:800;font-size:15.5px;color:var(--sky-deep)}
+.pa-edit[open]>summary{margin-bottom:12px}
+.pa-empty{color:var(--ink-mute);font-size:15px}
+@media(max-width:640px){
+  .admin-main{padding:22px 14px}
+  .admin-main .admin-card{padding:18px 14px}
+  .pa-dates{grid-template-columns:1fr}
+  .pa-item{grid-template-columns:88px minmax(0,1fr);gap:12px;padding:14px}
+  .pa-thumb img{width:88px}
+  .pa-actions .admin-btn{flex:1 1 calc(50% - 8px)}
+}
+`
+
+function popupState(p: any, today: string) {
+  if (!p.enabled) return { cls: 'off', label: '숨김 — 홈에 안 보임' }
+  if (today < p.start_date) return { cls: 'soon', label: `예정 — ${shortDate(p.start_date)}부터 보임` }
+  if (today > p.end_date) return { cls: 'done', label: '기간 끝남 — 홈에 안 보임' }
+  return { cls: 'live', label: '지금 홈에 보이는 중' }
+}
+const WEEK = ['일', '월', '화', '수', '목', '금', '토']
+function shortDate(d: string) {
+  const t = new Date(String(d) + 'T00:00:00Z')
+  if (!Number.isFinite(t.getTime())) return String(d || '')
+  return `${t.getUTCMonth() + 1}월 ${t.getUTCDate()}일(${WEEK[t.getUTCDay()]})`
+}
+const popupSrc = (p: any) => (POPUP_KEY_RE.test(String(p.image_key || '')) ? '/api/' + p.image_key : '')
+
+// 등록·수정 폼의 공통 칸
+function popupFieldsHtml(prefix: string, p: any, today: string) {
+  return html`
+    <div class="form-group">
+      <label class="pa-l" for="${prefix}-start">언제부터 언제까지 보일까요? *</label>
+      <p class="pa-help">고른 날 0시부터 마지막 날 밤 12시까지 홈페이지 첫 화면에 뜹니다(한국 시간).</p>
+      <div class="pa-dates">
+        <div><label for="${prefix}-start" style="font-size:14px;font-weight:700">시작하는 날</label><input id="${prefix}-start" class="form-control" type="date" name="start_date" required value="${p?.start_date || today}"></div>
+        <div><label for="${prefix}-end" style="font-size:14px;font-weight:700">마지막 날</label><input id="${prefix}-end" class="form-control" type="date" name="end_date" required value="${p?.end_date || ''}"></div>
+      </div>
+      <div class="pa-quick" aria-label="마지막 날 빠르게 고르기">
+        <button type="button" data-pa-until="7">일주일</button>
+        <button type="button" data-pa-until="14">2주</button>
+        <button type="button" data-pa-until="month">이번 달 말까지</button>
+        <button type="button" data-pa-until="30">한 달</button>
+      </div>
+    </div>
+    <div class="form-group">
+      <label class="pa-l" for="${prefix}-alt">이미지 속 글자 *</label>
+      <p class="pa-help">이미지에 적힌 내용을 그대로 옮겨 적어 주세요. 검색(네이버·구글·AI 답변)과 화면을 소리로 읽어 주는 음성 안내에 쓰입니다. 날짜·시간·전화번호는 꼭 넣어 주세요.</p>
+      <textarea id="${prefix}-alt" class="form-control" name="alt" required maxlength="3000" placeholder="예: 고수치과 성탄절 휴진 안내 — 12월 25일(금) 하루 쉬어 갑니다. 041-337-2888">${p?.alt || ''}</textarea>
+    </div>
+    <div class="form-group">
+      <label class="pa-l" for="${prefix}-link">누르면 이동할 주소 (선택)</label>
+      <p class="pa-help">비워 두면 누를 때 이미지를 크게 보여 줍니다. 예: <strong>/reservation</strong>(상담 예약), 네이버 예약처럼 바깥 주소는 https:// 부터 붙여 넣기.</p>
+      <input id="${prefix}-link" class="form-control" name="link_url" maxlength="500" inputmode="url" autocomplete="off" placeholder="예: /reservation" value="${p?.link_url || ''}">
+    </div>
+    <label class="pa-check"><input type="checkbox" name="enabled" value="1" ${!p || p.enabled ? 'checked' : ''}> 홈페이지에 공개 (끄면 기간 안이어도 숨겨집니다)</label>`
+}
+
+export function adminPopupsPage(items: any[]) {
+  const today = kstToday()
+  const live = items.filter((p) => popupState(p, today).cls === 'live').length
+  return adminShell('popups', '팝업 관리', html`
+<style>${raw(POPUP_ADMIN_CSS)}</style>
+<h1>팝업 관리</h1>
+<p class="pa-lead">홈페이지 첫 화면에 뜨는 안내 이미지(팝업)를 직접 올리고 고칠 수 있습니다. 여러 장이면 아래 목록 순서대로 옆으로 넘겨 보게 나옵니다. 저장하면 1~2분 안에 홈페이지에 반영됩니다.<br><span class="pa-now">오늘 ${shortDate(today)} 기준 홈에 보이는 팝업: ${live}장</span></p>
+
+<div class="admin-card">
+  <h2 style="font-size:18px;font-weight:800;margin-bottom:16px;color:var(--brand-dark)">새 팝업 올리기</h2>
+  <form class="pa-form" id="pa-new" novalidate>
+    <div class="form-group">
+      <label class="pa-l" for="pa-new-image">팝업 이미지 *</label>
+      <p class="pa-help">JPG·PNG·WebP, 8MB까지. 세로로 긴 이미지(예: 1080×1350)가 휴대폰에서 가장 잘 보입니다. 큰 파일은 올릴 때 자동으로 알맞게 줄입니다.</p>
+      <input id="pa-new-image" class="pa-file" type="file" name="image" accept="image/jpeg,image/png,image/webp" required>
+      <div class="pa-preview" data-pa-preview hidden></div>
+    </div>
+    ${popupFieldsHtml('pa-new', null, today)}
+    <fieldset class="form-group" style="border:0;padding:0;margin:0 0 18px">
+      <legend class="pa-l">어디에 넣을까요?</legend>
+      <div class="pa-radio"><label><input type="radio" name="position" value="first" checked> 맨 앞 (가장 먼저 보임)</label><label><input type="radio" name="position" value="last"> 맨 뒤</label></div>
+    </fieldset>
+    <button type="submit" class="admin-btn pa-big">팝업 올리기</button>
+    <p class="pa-status" role="status" aria-live="polite"></p>
+  </form>
+</div>
+
+<div class="admin-card">
+  <h2 style="font-size:18px;font-weight:800;margin-bottom:6px;color:var(--brand-dark)">등록된 팝업 (${items.length})</h2>
+  <p class="pa-help" style="margin-bottom:16px">위에 있을수록 먼저 보입니다. ↑·↓로 순서를 바꾸고, 「수정하기」에서 날짜·글자·이미지를 고칠 수 있습니다. 기간이 끝난 팝업은 자동으로 사라지니 지우지 않아도 됩니다.</p>
+  ${items.length ? '' : html`<p class="pa-empty">아직 등록된 팝업이 없습니다. 위에서 첫 팝업을 올려 주세요.</p>`}
+  <ol class="pa-list" id="pa-list">
+    ${items.map((p, i) => {
+      const st = popupState(p, today)
+      const src = popupSrc(p)
+      return html`
+    <li class="pa-item${st.cls === 'live' ? '' : ' is-off'}" data-id="${p.id}">
+      <div class="pa-thumb">${src ? html`<a href="${src}" target="_blank" rel="noopener" title="원본 크게 보기"><img src="${src}" alt="${p.alt}" width="${p.width}" height="${p.height}" loading="lazy" decoding="async"></a>` : ''}</div>
+      <div class="pa-meta">
+        <span class="pa-badge ${st.cls}">${st.label}</span>
+        <p class="pa-period">${shortDate(p.start_date)} ~ ${shortDate(p.end_date)}</p>
+        <p class="pa-alt">${p.alt}</p>
+        ${p.link_url ? html`<p class="pa-link">누르면 → ${p.link_url}</p>` : ''}
+        <div class="pa-actions">
+          <button type="button" class="admin-btn ghost" data-pa-move="-1" ${i === 0 ? 'disabled' : ''} aria-label="${i + 1}번째 팝업을 앞으로">↑ 앞으로</button>
+          <button type="button" class="admin-btn ghost" data-pa-move="1" ${i === items.length - 1 ? 'disabled' : ''} aria-label="${i + 1}번째 팝업을 뒤로">↓ 뒤로</button>
+          <button type="button" class="admin-btn ${p.enabled ? 'ghost' : ''}" data-pa-toggle="${p.enabled ? 0 : 1}">${p.enabled ? '숨기기' : '다시 공개'}</button>
+          <button type="button" class="admin-btn danger" data-pa-delete>삭제</button>
+        </div>
+      </div>
+      <details class="pa-edit">
+        <summary>수정하기</summary>
+        <form class="pa-form" data-pa-edit="${p.id}" novalidate>
+          <div class="form-group">
+            <label class="pa-l" for="pa-e${p.id}-image">이미지 바꾸기 (선택)</label>
+            <p class="pa-help">새 파일을 고르지 않으면 지금 이미지를 그대로 둡니다. 지금 크기: 가로 ${p.width} × 세로 ${p.height}</p>
+            <input id="pa-e${p.id}-image" class="pa-file" type="file" name="image" accept="image/jpeg,image/png,image/webp">
+            <div class="pa-preview" data-pa-preview hidden></div>
+          </div>
+          ${popupFieldsHtml('pa-e' + p.id, p, today)}
+          <button type="submit" class="admin-btn pa-big">고친 내용 저장</button>
+          <p class="pa-status" role="status" aria-live="polite"></p>
+        </form>
+      </details>
+    </li>`
+    })}
+  </ol>
+</div>
+${raw(`<script>${POPUP_ADMIN_JS}</script>`)}`)
+}
+
+// 관리자 화면 스크립트 — 이미지 크기 읽기·큰 이미지 줄이기·저장·순서·공개·삭제
+const POPUP_ADMIN_JS = `(function(){
+'use strict';
+var MAX=8*1024*1024;
+function todayKST(){return new Date(Date.now()+324e5).toISOString().slice(0,10)}
+function addDays(s,n){var d=new Date((s||todayKST())+'T00:00:00Z');d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)}
+function monthEnd(s){var d=new Date((s||todayKST())+'T00:00:00Z');return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).toISOString().slice(0,10)}
+async function call(url,opt){
+  var ctl=new AbortController(),tm=setTimeout(function(){ctl.abort()},60000);
+  try{var r=await fetch(url,Object.assign({},opt,{signal:ctl.signal}));var d=await r.json().catch(function(){return{}});
+    if(r.status===401)throw new Error('로그인이 끝났습니다. 다시 로그인한 뒤 시도해 주세요.');
+    if(!r.ok||!d.ok)throw new Error(d.error||'저장하지 못했습니다. 잠시 후 다시 시도해 주세요.');return d}
+  catch(e){if(e.name==='AbortError')throw new Error('응답이 늦습니다. 목록을 새로 고쳐 저장됐는지 확인해 주세요.');throw e}
+  finally{clearTimeout(tm)}
+}
+var json=function(m,b){return{method:m,headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}};
+function loadImg(url){return new Promise(function(ok,no){var i=new Image();i.onload=function(){ok(i)};i.onerror=function(){no(new Error('이미지를 열지 못했습니다. 다른 파일로 시도해 주세요.'))};i.src=url})}
+function toBlob(cv,type,q){return new Promise(function(ok){try{cv.toBlob(function(b){ok(b)},type,q)}catch(e){ok(null)}})}
+// 고른 파일 → {file,width,height,url}. 1.5MB 넘거나 가로 2000px 넘으면 가로 1440px 이하로 줄여 WebP(안 되면 JPG)로 바꾼다.
+async function prepare(file){
+  if(!/^image\\/(jpeg|png|webp)$/.test(file.type))throw new Error('JPG·PNG·WebP 이미지만 올릴 수 있습니다.');
+  if(file.size>MAX)throw new Error('8MB 이하 이미지만 올릴 수 있습니다. 지금 파일: '+(file.size/1048576).toFixed(1)+'MB');
+  var url=URL.createObjectURL(file),img=await loadImg(url),w=img.naturalWidth,h=img.naturalHeight;
+  if(!w||!h)throw new Error('이미지 크기를 읽지 못했습니다.');
+  if(file.size>1.5*1048576||w>2000){
+    try{var k=Math.min(1,1440/w,3200/h),cw=Math.max(1,Math.round(w*k)),ch=Math.max(1,Math.round(h*k)),cv=document.createElement('canvas');
+      cv.width=cw;cv.height=ch;var g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,cw,ch);g.drawImage(img,0,0,cw,ch);
+      var b=await toBlob(cv,'image/webp',0.9);if(!b||b.type!=='image/webp')b=await toBlob(cv,'image/jpeg',0.9);
+      if(b&&b.size<file.size&&/^image\\/(webp|jpeg)$/.test(b.type)){file=new File([b],'popup.'+(b.type==='image/webp'?'webp':'jpg'),{type:b.type});w=cw;h=ch}
+    }catch(e){/* 줄이기 실패 시 원본 그대로 */}
+  }
+  return{file:file,width:w,height:h,url:url};
+}
+function setStatus(f,msg,err){var s=f.querySelector('.pa-status');s.textContent=msg;s.dataset.error=err?'true':'false'}
+document.querySelectorAll('form.pa-form').forEach(function(f){
+  var input=f.querySelector('input[type=file]'),box=f.querySelector('[data-pa-preview]'),ready=null,dirty=false;
+  f.addEventListener('input',function(){dirty=true});
+  window.addEventListener('beforeunload',function(e){if(dirty){e.preventDefault();e.returnValue=''}});
+  f.querySelectorAll('[data-pa-until]').forEach(function(b){b.addEventListener('click',function(){
+    var st=f.elements.start_date.value||todayKST(),v=b.dataset.paUntil;f.elements.end_date.value=v==='month'?monthEnd(st):addDays(st,Number(v)-1);dirty=true})});
+  input.addEventListener('change',async function(){
+    ready=null;box.hidden=true;box.replaceChildren();var file=input.files[0];if(!file)return;
+    setStatus(f,'이미지를 확인하는 중…');
+    try{ready=await prepare(file);var im=document.createElement('img');im.src=ready.url;im.alt='고른 이미지 미리보기';
+      var p=document.createElement('p');p.textContent='가로 '+ready.width+' × 세로 '+ready.height+' · '+(ready.file.size/1024<1024?Math.round(ready.file.size/1024)+'KB':(ready.file.size/1048576).toFixed(1)+'MB')+(ready.file!==file?' (알맞게 줄였어요)':'');
+      box.append(im,p);box.hidden=false;setStatus(f,'')}
+    catch(e){input.value='';setStatus(f,e.message,true)}
+  });
+  f.addEventListener('submit',async function(e){
+    e.preventDefault();var btn=f.querySelector('[type=submit]');if(btn.disabled)return;
+    var isNew=!f.dataset.paEdit,st=f.elements.start_date.value,en=f.elements.end_date.value,alt=f.elements.alt.value.trim();
+    if(isNew&&!ready)return setStatus(f,'팝업 이미지를 먼저 골라 주세요.',true);
+    if(input.files[0]&&!ready)return setStatus(f,'이미지를 확인하는 중입니다. 잠시 뒤 다시 눌러 주세요.',true);
+    if(!st||!en)return setStatus(f,'시작하는 날과 마지막 날을 모두 골라 주세요.',true);
+    if(en<st)return setStatus(f,'마지막 날이 시작하는 날보다 빠릅니다.',true);
+    if(!alt)return setStatus(f,'이미지 속 글자를 적어 주세요.',true);
+    var fd=new FormData(f);fd.delete('image');
+    if(ready){fd.set('image',ready.file,ready.file.name);fd.set('width',String(ready.width));fd.set('height',String(ready.height))}
+    if(!f.elements.enabled.checked)fd.delete('enabled');
+    btn.disabled=true;setStatus(f,'저장하는 중입니다…');
+    try{await call(isNew?'/api/admin/popups':'/api/admin/popups/'+f.dataset.paEdit,{method:isNew?'POST':'PUT',body:fd});
+      dirty=false;setStatus(f,'저장했습니다. 1~2분 안에 홈페이지에 반영됩니다.');setTimeout(function(){location.reload()},700)}
+    catch(err){setStatus(f,err.message,true);btn.disabled=false}
+  });
+});
+var list=document.getElementById('pa-list');
+function ids(){return[].slice.call(list.children).map(function(li){return Number(li.dataset.id)})}
+list&&list.addEventListener('click',async function(e){
+  var b=e.target.closest('button');if(!b||b.disabled)return;var li=b.closest('li'),id=Number(li.dataset.id);
+  try{
+    if(b.dataset.paMove){var a=ids(),i=a.indexOf(id),j=i+Number(b.dataset.paMove);if(j<0||j>=a.length)return;a[i]=a[j];a[j]=id;
+      b.disabled=true;await call('/api/admin/popups-order',json('PUT',{ids:a}));location.reload()}
+    else if(b.dataset.paToggle){b.disabled=true;await call('/api/admin/popups/'+id+'/enabled',json('PUT',{enabled:Number(b.dataset.paToggle)}));location.reload()}
+    else if(b.hasAttribute('data-pa-delete')){if(!confirm('이 팝업을 지울까요? 지우면 되돌릴 수 없습니다.\\n(잠깐 내리려면 「숨기기」를 누르세요.)'))return;
+      b.disabled=true;await call('/api/admin/popups/'+id,{method:'DELETE'});location.reload()}
+  }catch(err){alert(err.message);b.disabled=false}
+});
+})();`

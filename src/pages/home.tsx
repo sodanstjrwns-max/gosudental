@@ -4,9 +4,9 @@ import { PHOTOS } from '../data/photos'
 import { photoFigure } from '../photo-gallery'
 import { SITE, TREATMENTS, DOCTORS, EQUIPMENT } from '../data/site'
 import { naepoCardGrid, naepoItemListSchema } from '../naepo-cards'
-import { homePopup } from '../popup'
+import { homePopup, type HomePopup } from '../popup'
 
-export function homePage() {
+export function homePage(popups: HomePopup[] = []) {
   const core = TREATMENTS.filter((t) => t.core)
   const others = TREATMENTS.filter((t) => !t.core)
   const coreImgs: Record<string, string> = {
@@ -259,7 +259,7 @@ export function homePage() {
         { '@type': 'WebPage', speakable: { '@type': 'SpeakableSpecification', cssSelector: ['h1', '.hero-sub', '#cta-section .cta-band p'] } },
       ],
       immersive: true,
-      overlay: homePopup(),
+      overlay: homePopup(popups),
     },
     content
   )

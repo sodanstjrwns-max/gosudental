@@ -1,9 +1,92 @@
-// 홈 팝업 배너 렌더 — 데이터는 src/data/popups.ts (게시 기간 서버 판정)
+// 홈 팝업 배너 — 데이터는 D1 표 popups(관리자 /admin/popups 에서 원장이 직접 관리, 2026-12-02)
+// - 게시 기간은 서버가 한국 날짜로 판정: enabled=1 AND start_date <= 오늘 <= end_date, sort_order·id 순.
+// - D1 은 미국 동부(ENAM)라 홈 요청마다 묻지 않는다: 작업 단위 메모리 30초 → 지역 캐시(caches.default) 60초 → D1.
+//   관리자에서 저장하면 그 자리의 메모리·지역 캐시는 바로 비우고, 다른 지역은 늦어도 1~2분 안에 바뀐다.
+//   캐시에는 공개 중인 팝업의 공개 정보(이미지 주소·크기·글자·링크)만 들어간다. 홈 응답 캐시 헤더는 그대로(public, 재검증).
+// - D1 을 못 읽으면 src/data/popups.ts 의 비상용 목록(평소 비어 있음)을 쓴다.
+// - 손으로 넣기: R2 gosudental-bucket 에 uploads/popups/<새 이름>.webp 를 올리고 popups 표에 한 줄 INSERT
+//   (형식은 migrations/0006_popups.sql). 이미지 주소는 /api/<image_key>, 1년 캐시라 같은 키를 다시 쓰지 않는다.
 // - 이미지는 열릴 때 data-src → src 로 넣어 첫 화면(LCP)을 막지 않는다.
 // - '오늘 하루 보지 않기'는 localStorage(KST 날짜), 저장소가 막혀 있으면 이번 방문만 닫힌다.
 // - Lenis(홈 스크롤 연출)가 팝업 안 스크롤·스와이프를 가로채지 않게 data-lenis-prevent.
 import { html, raw } from 'hono/html'
-import { activePopups } from './data/popups'
+import { activePopups, type PopupItem } from './data/popups'
+
+export type HomePopup = Pick<PopupItem, 'src' | 'width' | 'height' | 'alt' | 'link'>
+
+/** R2 키 형식 — 관리자 업로드·손 입력 모두 이 형식만 화면에 낸다 */
+export const POPUP_KEY_RE = /^uploads\/popups\/[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(?:webp|jpg|png)$/
+/** 누르면 이동할 주소 — 사이트 안 경로(/…) 또는 http(s)·tel 주소만 */
+export function popupLinkOk(v: string) {
+  return /^(?:https?:\/\/[^\s/]|\/(?!\/)|tel:[0-9+-])/i.test(v) && !/[\\\x00-\x20<>"']/.test(v) && v.length <= 500
+}
+
+export function kstToday(now: Date = new Date()) {
+  return new Date(now.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10)
+}
+
+export const LIVE_POPUPS_SQL = `SELECT image_key, width, height, alt, link_url FROM popups
+  WHERE enabled = 1 AND start_date <= ?1 AND end_date >= ?1
+  ORDER BY sort_order ASC, id ASC LIMIT 12`
+
+export function rowToHomePopup(r: any): HomePopup | null {
+  const key = String(r?.image_key || '')
+  const width = Number(r?.width), height = Number(r?.height)
+  if (!POPUP_KEY_RE.test(key) || !(width > 0 && height > 0)) return null
+  const link = r?.link_url ? String(r.link_url).trim() : ''
+  return { src: '/api/' + key, width, height, alt: String(r?.alt || ''), link: link && popupLinkOk(link) ? link : null }
+}
+
+const MEMO_MS = 30_000
+let memo: { day: string; at: number; items: HomePopup[] } | null = null
+// 지역 캐시 열쇠 — www 관리자 화면에서 저장해도 같은 열쇠를 지우도록 운영 도메인으로 맞춘다(같은 영역)
+const cacheKey = (origin: string, day: string) => new Request(new URL('/__home-popups?d=' + day, origin.replace('://www.gosudc.kr', '://gosudc.kr')).toString())
+function edgeCache(): Cache | null {
+  try { return (globalThis as any).caches?.default || null } catch { return null }
+}
+
+/** 오늘 홈에 띄울 팝업. 실패해도 예외를 던지지 않는다(홈은 항상 뜬다). */
+export async function loadHomePopups(db: D1Database | undefined, opts: { origin: string; waitUntil?: (p: Promise<unknown>) => void; now?: Date }): Promise<HomePopup[]> {
+  const now = opts.now || new Date()
+  const day = kstToday(now)
+  if (memo && memo.day === day && Date.now() - memo.at < MEMO_MS) return memo.items
+  const cache = edgeCache()
+  const key = cacheKey(opts.origin, day)
+  if (cache) {
+    try {
+      const hit = await cache.match(key)
+      if (hit) {
+        const items = ((await hit.json()) as any[]).map(rowToHomePopup).filter(Boolean) as HomePopup[]
+        memo = { day, at: Date.now(), items }
+        return items
+      }
+    } catch { /* 캐시 문제는 D1 로 */ }
+  }
+  try {
+    if (!db) throw new Error('no DB')
+    const { results } = await db.prepare(LIVE_POPUPS_SQL).bind(day).all()
+    const rows = (results || []).map((r: any) => ({ image_key: r.image_key, width: r.width, height: r.height, alt: r.alt, link_url: r.link_url }))
+    const items = rows.map(rowToHomePopup).filter(Boolean) as HomePopup[]
+    memo = { day, at: Date.now(), items }
+    if (cache) {
+      const put = cache.put(key, new Response(JSON.stringify(rows), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=60' } })).catch(() => {})
+      if (opts.waitUntil) opts.waitUntil(put); else await put
+    }
+    return items
+  } catch {
+    return activePopups(now).map((p) => ({ src: p.src, width: p.width, height: p.height, alt: p.alt, link: p.link || null }))
+  }
+}
+
+/** 관리자 저장 뒤: 이 작업 단위 메모리와 이 지역 캐시를 비운다 */
+export async function invalidateHomePopups(origin: string, now: Date = new Date()) {
+  memo = null
+  const cache = edgeCache()
+  if (!cache) return
+  const today = kstToday(now)
+  const tomorrow = kstToday(new Date(now.getTime() + 86400_000))
+  for (const d of [today, tomorrow]) { try { await cache.delete(cacheKey(origin, d)) } catch { /* noop */ } }
+}
 
 const CSS = `
 .gp-overlay{position:fixed;inset:0;z-index:9000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(10,13,15,.62);overscroll-behavior:contain;opacity:0;transition:opacity .25s var(--ease)}
@@ -67,8 +150,16 @@ function later(){setTimeout(open,700)}
 if(document.readyState==='complete')later();else window.addEventListener('load',later,{once:true});
 })();`
 
-export function homePopup(now: Date = new Date()) {
-  const items = activePopups(now)
+// 링크가 있으면 그 주소로(바깥 주소만 새 창), 없으면 예전처럼 이미지를 새 창에서 크게 보기
+function slideLink(p: HomePopup) {
+  if (!p.link) return html`<a href="${p.src}" target="_blank" rel="noopener" title="크게 보기(새 창)">`
+  const external = /^https?:\/\//i.test(p.link) && !/^https?:\/\/(?:www\.)?gosudc\.kr(?:[/?#]|$)/i.test(p.link)
+  return external
+    ? html`<a href="${p.link}" target="_blank" rel="noopener" title="자세히 보기(새 창)">`
+    : html`<a href="${p.link}" title="자세히 보기">`
+}
+
+export function homePopup(items: HomePopup[]) {
   if (!items.length) return ''
   const many = items.length > 1
   return html`<style>${raw(CSS)}</style>
@@ -81,7 +172,7 @@ export function homePopup(now: Date = new Date()) {
     </div>
     <div class="gp-body">
       <div class="gp-track" tabindex="0" aria-label="안내 이미지 ${items.length}장, 옆으로 넘겨 보기">
-        ${items.map((p, k) => html`<figure class="gp-slide" aria-roledescription="slide" aria-label="${k + 1} / ${items.length}"><a href="${p.src}" target="_blank" rel="noopener" title="크게 보기(새 창)"><img data-src="${p.src}" alt="${p.alt}" width="${p.width}" height="${p.height}" decoding="async"></a></figure>`)}
+        ${items.map((p, k) => html`<figure class="gp-slide" aria-roledescription="slide" aria-label="${k + 1} / ${items.length}">${slideLink(p)}<img data-src="${p.src}" alt="${p.alt}" width="${p.width}" height="${p.height}" decoding="async"></a></figure>`)}
       </div>
     </div>
     ${many ? html`<div class="gp-dots"><button type="button" class="gp-nav gp-prev" aria-label="이전 안내">‹</button>${items.map((_, k) => html`<button type="button" class="gp-dot" aria-label="${k + 1}번째 안내 보기" aria-current="${k === 0 ? 'true' : 'false'}"></button>`)}<button type="button" class="gp-nav gp-next" aria-label="다음 안내">›</button></div>` : ''}

@@ -102,9 +102,9 @@ export function clientIP(c: Context) {
 }
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
-export async function validateImage(file: File) {
+export async function validateImage(file: File, maxBytes = MAX_IMAGE_BYTES) {
   if (!(file instanceof File) || !file.size) bad('이미지 파일이 필요합니다.')
-  if (file.size > MAX_IMAGE_BYTES) throw new HTTPException(413, { message: '이미지는 한 장당 5MB 이하만 가능합니다.' })
+  if (file.size > maxBytes) throw new HTTPException(413, { message: `이미지는 한 장당 ${Math.round(maxBytes / 1024 / 1024)}MB 이하만 가능합니다.` })
   const bytes = new Uint8Array(await file.arrayBuffer())
   const prefix = (v: number[]) => v.every((b, i) => bytes[i] === b)
   let ext = ''

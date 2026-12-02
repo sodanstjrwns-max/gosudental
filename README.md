@@ -1,5 +1,12 @@
 # 고수치과의원 홈페이지 (GOSU DENTAL)
 
+## 2026-12-02 홈 팝업 관리(/admin/popups) — 원장 직접 등록
+- 관리자 메뉴 「팝업 관리」: 이미지 올리기(JPG·PNG·WebP 8MB 이하, 큰 파일은 브라우저에서 가로 1440px WebP로 줄임), 게시 기간(한국 날짜 시작~마지막 날), 이미지 속 글자(alt), 누르면 이동할 주소(선택), 공개/숨김, ↑↓ 순서, 수정·삭제.
+- 저장 위치: D1 표 `popups`(`migrations/0006_popups.sql`), 이미지 R2 `uploads/popups/<이름>.webp|jpg|png` → 주소 `/api/uploads/popups/…`(브라우저 1년·CDN 하루 캐시, 키 재사용 금지).
+- 홈(`/`)은 `enabled=1` 이고 오늘이 기간 안인 것만 `sort_order` 순으로 띄운다. D1 이 미국 동부라 작업 단위 메모리 30초 + 지역 캐시 60초를 거친다(저장 후 1~2분 안 반영). D1 장애 시 `src/data/popups.ts` 비상용 목록(평소 비어 있음).
+- 손으로 넣기: `wrangler r2 object put gosudental-bucket/uploads/popups/<새이름>.webp --file … --content-type image/webp --remote` 후 `popups` 에 INSERT(열: image_key, width, height, alt, link_url, start_date, end_date, enabled, sort_order).
+- 시험: `npm run test:popups`(가짜 DB·R2).
+
 ## 2026-09-16 백과사전 상세 원고 확장 — 운영 배포 완료
 - 기존 103개 용어 전부 확장. 기존 뜻풀이 중간값 33자에서, 새 요약·본문·FAQ·상담 질문 합산 최소 1,555자 / 중간값 1,850자 / 최대 2,166자로 확대(제목·공통 안내문 제외). 총 190,121자.
 - 용어마다 본문 5절·10문단, FAQ 4개, 진료실 상담 질문 4개, 실존 관련 용어 및 참고자료 제공. 전체 본문 515절, FAQ 412개. 동일 문단의 정확한 복사 반복 검사 통과.
@@ -145,6 +152,7 @@
 | `/admin/fees`, `/admin/stats` | 수가 편집·통합 통계 |
 | `/admin/login`, `/admin` | 관리자 로그인·대시보드 |
 | `/admin/cases`, `/admin/posts`, `/admin/notices` | 등록·조회·수정·삭제 |
+| `/admin/popups` | 홈 팝업 등록·기간·순서·공개·삭제 (2026-12-02) |
 | `/admin/users`, `/admin/reservations` | 회원 삭제·예약 상태 변경 |
 
 ## 2026-09-15 농구 에디토리얼 리디자인
